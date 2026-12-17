@@ -2,6 +2,7 @@ import win.ui;
 import thread.command;
 import thread.table;
 import tdx.storage;
+
 /DSG{{/
 /*DSG{{*/
 var winform = win.form(text="pytdx2-aardio 异步量化行情与数据落盘终端";right=880;bottom=570;bgcolor=0xF5F6F8)
@@ -19,6 +20,14 @@ lvTrans={cls="listview";left=18;top=280;right=862;bottom=530;edge=1;fullRow=1;gr
 
 /*}}*/
 /}}/
+
+// ---------------- 运行常量（集中配置，避免散落硬编码） ----------------
+var DB_PATH         = io.fullpath("/data/tdx_quant.db");   // SQLite 落盘路径
+var EXPORT_DIR      = io.fullpath("/export/");             // CSV 导出目录
+var BIG_AMOUNT_WAN  = 50;                                  // 主力大单阈值（万元）
+var POLL_INTERVAL   = 3000;                                // 自动刷新周期（毫秒）
+var MAX_TRANS_ROWS  = 200;                                 // 明细表最多显示行数
+
 winform.lvQuotes.insertColumn("代码", 80);
 winform.lvQuotes.insertColumn("现价", 85);
 winform.lvQuotes.insertColumn("涨跌幅", 85);
@@ -33,188 +42,343 @@ winform.lvTrans.insertColumn("现手(手)", 90);
 winform.lvTrans.insertColumn("估算金额(万)", 115);
 winform.lvTrans.insertColumn("方向", 90);
 winform.lvTrans.insertColumn("异动标记", 150);
+
+// 批量写入 ListView 前暂停重绘，避免逐行 addItem 造成闪烁
+var beginUpdate = function(lv) {
+    ::User32.SendMessage(lv.hwnd, 0x000B, 0, 0);
+};
+var endUpdate = function(lv) {
+    ::User32.SendMessage(lv.hwnd, 0x000B, 1, 0);
+    ::User32.InvalidateRect(lv.hwnd, null, 1);
+};
+
 var sharedState = thread.table("tdx_shared_state", true);
 sharedState.codesStr = winform.editCodes.text;
 sharedState.running  = true;
+
 var latestBigOrders = {};
+var isRefreshing = false;   // UI 侧刷新去重标志，避免轮询堆积请求
+
+var setStatus = function(msg) {
+    winform.lblStatus.text = "状态：" + msg;
+};
+
 var listener = thread.command();
 listener.onStatus = function(msg) {
-winform.lblStatus.text = "状态：" + msg;
+    setStatus(msg);
 };
+
 listener.onQuotesUpdated = function(qList) {
-winform.lvQuotes.clear();
-for(i, q in qList) {
-var pct = (q.preClose > 0) ? ((q.price - q.preClose) / q.preClose * 100) : 0;
-winform.lvQuotes.addItem({
-q.code;
-string.format("%.2f", q.price);
-string.format("%+.2f%%", pct);
-string.format("%.2f / %d", q.bids[1].price, q.bids[1].vol);
-string.format("%.2f / %d", q.asks[1].price, q.asks[1].vol);
-string.format("%.1f", q.amount / 10000);
-string.format("%d / %d", q.bVol, q.sVol);
-});
-}
+    beginUpdate(winform.lvQuotes);
+    winform.lvQuotes.clear();
+    if(qList) {
+        for(i, q in qList) {
+            var pct = 0;
+            if(q.preClose > 0) {
+                pct = (q.price - q.preClose) / q.preClose * 100;
+            }
+            var bidPrice, bidVol, askPrice, askVol = 0, 0, 0, 0;
+            if(q.bids and q.bids[1]) {
+                bidPrice = q.bids[1].price;
+                bidVol   = q.bids[1].vol;
+            }
+            if(q.asks and q.asks[1]) {
+                askPrice = q.asks[1].price;
+                askVol   = q.asks[1].vol;
+            }
+            var bVol, sVol = 0, 0;
+            if(q.bVol) bVol = q.bVol;
+            if(q.sVol) sVol = q.sVol;
+            winform.lvQuotes.addItem({
+                q.code;
+                string.format("%.2f", q.price);
+                string.format("%+.2f%%", pct);
+                string.format("%.2f / %d", bidPrice, bidVol);
+                string.format("%.2f / %d", askPrice, askVol);
+                string.format("%.1f", q.amount / 10000);
+                string.format("%d / %d", bVol, sVol);
+            });
+        }
+    }
+    endUpdate(winform.lvQuotes);
 };
-listener.onTransUpdated = function(code, tList) {
-winform.lvTrans.clear();
-latestBigOrders = {};
-for(i = #tList; 1; -1) {
-var t = tList[i];
-var amtWan = (t.price * t.vol * 100) / 10000.0;
-var isBig = (amtWan >= 50);
-var flag = isBig ? "★ 主力大单" : "";
-winform.lvTrans.addItem({
-t.time;
-code;
-string.format("%.2f", t.price);
-tostring(t.vol);
-string.format("%.2f", amtWan);
-t.side;
-flag;
-});
-if(isBig) {
-table.push(latestBigOrders, {
-code      = code;
-time      = t.time;
-price     = string.format("%.2f", t.price);
-vol       = t.vol;
-amountWan = string.format("%.2f", amtWan);
-side      = t.side;
-});
-}
-}
+
+// tList 已由工作线程汇总为所有标的的成交明细，并带 code 字段
+listener.onTransUpdated = function(tList) {
+    beginUpdate(winform.lvTrans);
+    winform.lvTrans.clear();
+    latestBigOrders = {};
+    if(tList) {
+        for(i, t in tList) {
+            var amtWan = t.amountWan;
+            var isBig = (amtWan >= BIG_AMOUNT_WAN);
+            var flag = "";
+            if(isBig) {
+                flag = "★ 主力大单";
+                table.push(latestBigOrders, {
+                    code      = t.code;
+                    time      = t.time;
+                    price     = string.format("%.2f", t.price);
+                    vol       = t.vol;
+                    amountWan = string.format("%.2f", amtWan);
+                    side      = t.side;
+                });
+            }
+            winform.lvTrans.addItem({
+                t.time;
+                t.code;
+                string.format("%.2f", t.price);
+                tostring(t.vol);
+                string.format("%.2f", amtWan);
+                t.side;
+                flag;
+            });
+        }
+    }
+    endUpdate(winform.lvTrans);
 };
-listener.onTaskDone = function(msg) {
-winform.btnSaveKline.disabled = false;
-winform.btnSaveKline.text = "K线入库SQLite";
-winform.msgbox(msg, "操作完成");
+
+// 工作线程每次刷新循环结束（无论成功失败）回调，恢复按钮与去重标志
+listener.onRefreshDone = function() {
+    isRefreshing = false;
 };
+
+listener.onTaskDone = function(ok, msg) {
+    winform.btnSaveKline.disabled = false;
+    winform.btnSaveKline.text = "K线入库SQLite";
+    if(ok) {
+        winform.msgbox(msg, "操作完成");
+    } else {
+        setStatus(msg);
+    }
+};
+
 var workerThread = thread.create(function() {
-import thread.command;
-import thread.table;
-import thread.event;
-import tdx.scanner;
-import tdx.client;
-import tdx.parser.quotes;
-import tdx.parser.transaction;
-import tdx.parser.bars;
-import tdx.storage;
-var state = thread.table("tdx_shared_state");
-var triggerEvent = thread.event("tdx_trigger_refresh", false, false);
-var klineEvent   = thread.event("tdx_trigger_kline_db", false, false);
-var client = tdx.client();
-var hosts = tdx.scanner().scanHosts();
-if(hosts) client.serverList = hosts;
-var ensureConnected = function() {
-if(client.isConnected) return true;
-thread.command.post("onStatus", "正在并发测速并连接行情主站...");
-var ok, ip, port = client.connect();
-if(ok && client.login()) {
-thread.command.post("onStatus", string.format("已连接主站 %s:%d", ip, port));
-return true;
-}
-thread.command.post("onStatus", "连接失败，等待下次重试...");
-return false;
-};
-var parseStocks = function(rawStr) {
-var arr = string.split(string.trim(rawStr : ""), ",");
-var list = {};
-for(i, code in arr) {
-code = string.trim(code);
-if(#code == 6) {
-table.push(list, { market = string.startWith(code, "6") ? 1 : 0; code = code });
-}
-}
-return list;
-};
-while(state.running) {
-if(klineEvent.wait(10)) {
-if(ensureConnected()) {
-var stocks = parseStocks(state.codesStr);
-var storage = tdx.storage();
-var totalBars = 0;
-for(i, st in stocks) {
-thread.command.post("onStatus", "正在下载并入库日K线: " + st.code);
-var klines = client.call(tdx.parser.bars(4, st.market, st.code, 0, 250));
-if(klines) {
-totalBars += storage.saveBarsToSqlite("/data/tdx_quant.db", st.market, st.code, klines);
-}
-}
-thread.command.post("onTaskDone", string.format("成功将 %d 只标的共 %d 根日K线写入 /data/tdx_quant.db！", #stocks, totalBars));
-}
-}
-if(triggerEvent.wait(100)) {
-if(ensureConnected()) {
-var stocks = parseStocks(state.codesStr);
-if(#stocks > 0) {
-var qList = client.call(tdx.parser.quotes(stocks));
-if(qList) {
-thread.command.post("onQuotesUpdated", qList);
-} else {
-client.isConnected = false;
-}
-var first = stocks[1];
-var tList = client.call(tdx.parser.transaction(first.market, first.code, 0, 25));
-if(tList) {
-thread.command.post("onTransUpdated", first.code, tList);
-var bigList = {};
-for(i, t in tList) {
-var amtWan = (t.price * t.vol * 100) / 10000.0;
-if(amtWan >= 50) {
-table.push(bigList, { time = t.time; price = t.price; vol = t.vol; amountWan = amtWan; side = t.side });
-}
-}
-if(#bigList > 0) {
-tdx.storage().saveBigOrdersToSqlite("/data/tdx_quant.db", first.market, first.code, bigList);
-}
-}
-thread.command.post("onStatus", string.format("异步刷新完成 | 监控 %d 只标的 | 更新时间: %s", #stocks, tostring(time(), "%H:%M:%S")));
-}
-}
-}
-}
-client.close();
+    import thread.command;
+    import thread.table;
+    import thread.event;
+    import tdx.scanner;
+    import tdx.client;
+    import tdx.parser.quotes;
+    import tdx.parser.transaction;
+    import tdx.parser.bars;
+    import tdx.storage;
+
+    var state = thread.table("tdx_shared_state");
+    var triggerEvent = thread.event("tdx_trigger_refresh", false, false);
+    var klineEvent   = thread.event("tdx_trigger_kline_db", false, false);
+    var client = tdx.client();
+
+    try {
+        var hosts = tdx.scanner().scanHosts();
+        if(hosts) client.serverList = hosts;
+    } catch(e) {
+        thread.command.post("onStatus", "测速选主站失败，将使用默认主站: " + tostring(e));
+    }
+
+    var ensureConnected = function() {
+        if(client.isConnected) return true;
+        thread.command.post("onStatus", "正在并发测速并连接行情主站...");
+        var ok, ip, port = client.connect();
+        if(ok) {
+            if(client.login()) {
+                var portNum = tonumber(port);
+                if(portNum == null) portNum = 0;
+                thread.command.post("onStatus", string.format("已连接主站 %s:%d", tostring(ip), portNum));
+                return true;
+            }
+        }
+        client.isConnected = false;
+        thread.command.post("onStatus", "连接失败，等待下次重试...");
+        return false;
+    };
+
+    // 解析并去重代码列表：仅保留 6 位数字代码；6 开头为沪市(1)，其余为深市(0)
+    var parseStocks = function(rawStr) {
+        if(rawStr == null) rawStr = "";
+        rawStr = string.trim(rawStr);
+        var arr = string.split(rawStr, ",");
+        var list = {};
+        var seen = {};
+        for(i, code in arr) {
+            code = string.trim(code);
+            if(#code == 6 and tonumber(code) != null) {
+                if(not seen[code]) {
+                    seen[code] = true;
+                    var market = 0;
+                    if(string.startWith(code, "6")) market = 1;
+                    table.push(list, { market = market; code = code });
+                }
+            }
+        }
+        return list;
+    };
+
+    while(state.running) {
+        // ---------- 任务一：日K线下载入库 ----------
+        if(klineEvent.wait(10)) {
+            if(not state.running) break;
+            var ok = true;
+            var msg;
+            try {
+                if(ensureConnected()) {
+                    var stocks = parseStocks(state.codesStr);
+                    if(#stocks == 0) {
+                        ok = false;
+                        msg = "代码列表为空或格式无效，请填写 6 位股票代码并用英文逗号分隔。";
+                    } else {
+                        var storage = tdx.storage();
+                        var totalBars = 0;
+                        for(i, st in stocks) {
+                            if(not state.running) break;
+                            thread.command.post("onStatus", "正在下载并入库日K线: " + st.code);
+                            var klines = client.call(tdx.parser.bars(4, st.market, st.code, 0, 250));
+                            if(klines) {
+                                totalBars += storage.saveBarsToSqlite(DB_PATH, st.market, st.code, klines);
+                            }
+                        }
+                        msg = string.format("成功将 %d 只标的共 %d 根日K线写入 %s！", #stocks, totalBars, DB_PATH);
+                    }
+                } else {
+                    ok = false;
+                    msg = "行情主站连接失败，K线入库已取消。";
+                }
+            } catch(e) {
+                ok = false;
+                msg = "K线入库异常: " + tostring(e);
+            }
+            thread.command.post("onTaskDone", ok, msg);
+        }
+
+        // ---------- 任务二：行情 + 逐笔成交刷新 ----------
+        if(triggerEvent.wait(100)) {
+            if(not state.running) break;
+            try {
+                if(ensureConnected()) {
+                    var stocks = parseStocks(state.codesStr);
+                    if(#stocks > 0) {
+                        var qList = client.call(tdx.parser.quotes(stocks));
+                        if(qList) {
+                            thread.command.post("onQuotesUpdated", qList);
+                        } else {
+                            client.isConnected = false;
+                        }
+
+                        // 汇总全部标的逐笔成交，按时间正序输出（最多保留 MAX_TRANS_ROWS 行）
+                        var rows = {};
+                        var storage = tdx.storage();
+                        for(i, st in stocks) {
+                            if(not state.running) break;
+                            var tList = client.call(tdx.parser.transaction(st.market, st.code, 0, 25));
+                            if(tList) {
+                                var bigList = {};
+                                for(j = #tList; 1; -1) {
+                                    var t = tList[j];
+                                    var amtWan = (t.price * t.vol * 100) / 10000.0;
+                                    var row = {
+                                        code      = st.code;
+                                        market    = st.market;
+                                        time      = t.time;
+                                        price     = t.price;
+                                        vol       = t.vol;
+                                        amountWan = amtWan;
+                                        side      = t.side;
+                                    };
+                                    if(#rows < MAX_TRANS_ROWS) {
+                                        table.push(rows, row);
+                                    }
+                                    if(amtWan >= BIG_AMOUNT_WAN) {
+                                        table.push(bigList, row);
+                                    }
+                                }
+                                if(#bigList > 0) {
+                                    storage.saveBigOrdersToSqlite(DB_PATH, st.market, st.code, bigList);
+                                }
+                            }
+                        }
+                        if(#rows > 0) {
+                            thread.command.post("onTransUpdated", rows);
+                        }
+                        thread.command.post("onStatus", string.format(
+                            "异步刷新完成 | 监控 %d 只标的 | 更新时间: %s",
+                            #stocks, tostring(time(), "%H:%M:%S")));
+                    } else {
+                        thread.command.post("onStatus", "代码列表为空或格式无效，请填写 6 位股票代码并用英文逗号分隔。");
+                    }
+                }
+            } catch(e) {
+                client.isConnected = false;
+                thread.command.post("onStatus", "刷新异常: " + tostring(e));
+            }
+            thread.command.post("onRefreshDone");
+        }
+    }
+
+    client.close();
 });
+
 var triggerEvent = thread.event("tdx_trigger_refresh", false, false);
 var klineEvent   = thread.event("tdx_trigger_kline_db", false, false);
+
+var triggerRefresh = function() {
+    if(isRefreshing) return;
+    isRefreshing = true;
+    sharedState.codesStr = winform.editCodes.text;
+    triggerEvent.set();
+};
+
 winform.btnRefresh.oncommand = function() {
-sharedState.codesStr = winform.editCodes.text;
-triggerEvent.set();
+    triggerRefresh();
 };
+
 winform.btnSaveKline.oncommand = function() {
-sharedState.codesStr = winform.editCodes.text;
-winform.btnSaveKline.disabled = true;
-winform.btnSaveKline.text = "后台入库中...";
-klineEvent.set();
+    sharedState.codesStr = winform.editCodes.text;
+    winform.btnSaveKline.disabled = true;
+    winform.btnSaveKline.text = "后台入库中...";
+    klineEvent.set();
 };
+
 winform.btnExportCsv.oncommand = function() {
-if(#latestBigOrders == 0) {
-winform.msgbox("当前列表中暂无 >=50万 的主力大单记录可供导出。", "提示");
-return;
-}
-var csvPath = string.format("/export/主力大单_%s.csv", tostring(time(), "%Y%m%d_%H%M%S"));
-var ok = tdx.storage().exportCsv(
-csvPath,
-{ "股票代码"; "成交时间"; "成交价"; "现手(手)"; "成交额(万)"; "买卖方向" },
-latestBigOrders,
-{ "code"; "time"; "price"; "vol"; "amountWan"; "side" }
-);
-if(ok) {
-winform.msgbox("CSV 导出成功！保存路径：\n" + io.fullpath(csvPath), "导出成功");
-}
+    if(#latestBigOrders == 0) {
+        winform.msgbox("当前列表中暂无 >=50万 的主力大单记录可供导出。", "提示");
+        return;
+    }
+    var csvPath = string.format("%s主力大单_%s.csv", EXPORT_DIR, tostring(time(), "%Y%m%d_%H%M%S"));
+    var storage = tdx.storage();
+    var ok, err;
+    try {
+        ok = storage.exportCsv(
+            csvPath,
+            { "股票代码"; "成交时间"; "成交价"; "现手(手)"; "成交额(万)"; "买卖方向" },
+            latestBigOrders,
+            { "code"; "time"; "price"; "vol"; "amountWan"; "side" }
+        );
+    } catch(e) {
+        err = e;
+    }
+    if(ok) {
+        winform.msgbox("CSV 导出成功！保存路径：\n" + csvPath, "导出成功");
+    } else {
+        if(err == null) err = "未知错误";
+        winform.msgbox("CSV 导出失败：" + tostring(err), "导出失败");
+    }
 };
-winform.setInterval(3000, function() {
-if(winform.chkAuto.checked) {
-sharedState.codesStr = winform.editCodes.text;
-triggerEvent.set();
-}
+
+winform.setInterval(POLL_INTERVAL, function() {
+    if(winform.chkAuto.checked) {
+        triggerRefresh();
+    }
 });
+
 winform.onClose = function() {
-sharedState.running = false;
-triggerEvent.set();
-thread.waitOne(workerThread, 1000);
+    sharedState.running = false;
+    winform.chkAuto.checked = false;
+    triggerEvent.set();
+    klineEvent.set();
+    thread.waitOne(workerThread, 1500);
 };
+
 winform.show();
+isRefreshing = true;
 triggerEvent.set();
 win.loopMessage();

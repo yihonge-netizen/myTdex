@@ -2,15 +2,39 @@ import tdx.scanner;
 import tdx.client;
 import tdx.parser.securityList;
 import tdx.parser.bars;
-var hosts = tdx.scanner().scanHosts();
+
+console.log("正在测速选择行情主站...");
 var client = tdx.client();
-if(hosts) client.serverList = hosts;
-if(client.connect() && client.login()) {
-console.log("正在拉取深市前 10 只证券列表及所属板块...");
-var secList = client.call(tdx.parser.securityList(0, 0));
-for(i = 1; math.min(10, #secList); 1) {
-var s = secList[i];
-console.printf("%s | %-10s | 板块: %-8s | 昨收: %.2f\n", s.code, s.name, s.board, s.preClose);
+try {
+    var hosts = tdx.scanner().scanHosts();
+    if(hosts and #hosts > 0) client.serverList = hosts;
+} catch(e) {
+    console.log("测速失败，改用默认主站:", tostring(e));
+}
+
+try {
+    var ok, ip, port = client.connect();
+    if(ok and client.login()) {
+        console.log(string.format("已连接主站 %s:%s", tostring(ip), tostring(port)));
+        console.log("正在拉取深市前 10 只证券列表及所属板块...");
+        var secList = client.call(tdx.parser.securityList(0, 0));
+        if(secList) {
+            var count = math.min(10, #secList);
+            for(i = 1; count; 1) {
+                var s = secList[i];
+                var preClose = tonumber(s.preClose);
+                if(preClose == null) preClose = 0;
+                console.printf(
+                    "%d. %s | %-10s | 板块: %-8s | 昨收: %.2f\n",
+                    i, s.code, tostring(s.name), tostring(s.board), preClose);
+            }
+        } else {
+            console.log("获取证券列表失败（无返回数据）。");
+        }
+    } else {
+        console.log("连接行情主站失败，请检查网络。");
+    }
+} catch(e) {
+    console.log("运行异常:", tostring(e));
 }
 client.close();
-}
