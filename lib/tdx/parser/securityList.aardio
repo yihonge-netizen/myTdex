@@ -1,0 +1,63 @@
+namespace tdx.parser;
+import tdx.helper;
+class securityList {
+ctor(market, start = 0) {
+this.market = market;
+this.start  = start;
+};
+buildRequest = function() {
+return ..raw.buffer({
+BYTE magic[]  = '\x0c\x01\x18\x64\x01\x01\x06\x00\x06\x00';
+WORD cmd      = 0x0450;
+WORD market   = this.market;
+WORD start    = this.start;
+});
+};
+parseResponse = function(rawBody) {
+var retCount = ..raw.convert(rawBody, { WORD count }, 1).count;
+var pos = 3;
+var result = {};
+for(i = 1; retCount; 1) {
+if(pos + 28 > #rawBody) break;
+var item = ..raw.convert(rawBody, {
+BYTE code[6];
+WORD volUnit;
+BYTE name[8];
+BYTE reversed1[4];
+BYTE decimalPoint;
+INT  preCloseRaw;
+BYTE reversed2[4];
+}, pos);
+pos += 29;
+var codeStr = ..string.trim(..string.str(..raw.tostring(item.code)));
+var nameStr = ..string.trim(..string.fromto(..string.str(..raw.tostring(item.name)), 936, 65001));
+var preClose = ..tdx.helper.getVolume(item.preCloseRaw);
+..table.push(result, {
+market       = this.market;
+code         = codeStr;
+name         = nameStr;
+volUnit      = item.volUnit;
+decimalPoint = item.decimalPoint;
+preClose     = preClose;
+board        = this.detectBoard(this.market, codeStr);
+});
+}
+return result;
+};
+detectBoard = function(market, code) {
+if(market == 2 || ..string.startWith(code, "8") || ..string.startWith(code, "4") || ..string.startWith(code, "920")) {
+return "北交所";
+}
+if(market == 0) {
+if(..string.startWith(code, "300") || ..string.startWith(code, "301")) return "创业板";
+if(..string.startWith(code, "00")) return "深市主板";
+return "深市其他";
+}
+if(market == 1) {
+if(..string.startWith(code, "688") || ..string.startWith(code, "689")) return "科创板";
+if(..string.startWith(code, "60")) return "沪市主板";
+return "沪市其他";
+}
+return "未知";
+};
+}

@@ -1,0 +1,69 @@
+namespace tdx;
+
+import math;
+import raw;
+
+namespace helper {
+
+    getPrice = function(buf, pos) {
+        var b = buf[pos];
+        pos += 1;
+
+        var sign = (b & 0x40) != 0;
+        var val  = b & 0x3F;
+        var shift = 6;
+
+        while((b & 0x80) != 0) {
+            b = buf[pos];
+            pos += 1;
+            val = val | ((b & 0x7F) << shift);
+            shift += 7;
+        }
+
+        return sign ? -val : val, pos;
+    };
+
+    getVolume = function(ivol) {
+        var logpoint = ivol >>> 24;
+        var hleax = (ivol >>> 16) & 0xFF;
+        var lheax = (ivol >>> 8)  & 0xFF;
+        var lleax = ivol & 0xFF;
+
+        var dwEcx = logpoint * 2 - 0x7F;
+        var dwEdx = logpoint * 2 - 0x86;
+        var dwEsi = logpoint * 2 - 0x8E;
+        var dwEax = logpoint * 2 - 0x96;
+
+        var dblXmm6 = (dwEcx < 0) ? (1.0 / (2.0 ** -dwEcx)) : (2.0 ** dwEcx);
+
+        var dblXmm4;
+        if(hleax > 0x80) {
+            var dwtmpeax = dwEdx + 1;
+            var tmpdblXmm3 = 2.0 ** dwtmpeax;
+            dblXmm4 = (2.0 ** dwEdx) + (hleax - 0x80) * tmpdblXmm3;
+        } else {
+            dblXmm4 = (dwEdx >= 0) ? (hleax * (2.0 ** dwEdx)) : (hleax / (2.0 ** -dwEdx));
+        }
+
+        var dblXmm3 = (dwEsi >= 0) ? (lheax * (2.0 ** dwEsi)) : (lheax / (2.0 ** -dwEsi));
+        var dblXmm1 = (dwEax >= 0) ? (lleax * (2.0 ** dwEax)) : (lleax / (2.0 ** -dwEax));
+
+        return dblXmm6 + dblXmm4 + dblXmm3 + dblXmm1;
+    };
+
+    getDatetime = function(category, zipday, tminutes) {
+        if(category < 4 || category == 7 || category == 8) {
+            var year  = ..math.floor(zipday / 2048) + 2004;
+            var month = ..math.floor((zipday % 2048) / 100);
+            var day   = (zipday % 2048) % 100;
+            var hour  = ..math.floor(tminutes / 60);
+            var min   = tminutes % 60;
+            return ..string.format("%04d-%02d-%02d %02d:%02d", year, month, day, hour, min);
+        } else {
+            var year  = ..math.floor(zipday / 10000);
+            var month = ..math.floor((zipday % 10000) / 100);
+            var day   = zipday % 100;
+            return ..string.format("%04d-%02d-%02d", year, month, day);
+        }
+    };
+}

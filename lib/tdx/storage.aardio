@@ -1,0 +1,108 @@
+namespace tdx;
+import sqlite;
+class storage {
+exportCsv = function(filePath, headers, rows, fieldKeys) {
+..fsys.createParentDir(filePath);
+var lines = { '\xEF\xBB\xBF' + ..string.join(headers, ",") };
+for(i, row in rows) {
+var cols = {};
+for(j, key in fieldKeys) {
+var val = tostring(row[key] : "");
+if(..string.find(val, '[,"]')) {
+val = '"' + ..string.replace(val, '"', '""') + '"';
+}
+..table.push(cols, val);
+}
+..table.push(lines, ..string.join(cols, ","));
+}
+return ..string.save(filePath, ..string.join(lines, '\r\n'));
+};
+initDb = function(dbPath = "/data/tdx_quant.db") {
+..fsys.createParentDir(dbPath);
+var db = ..sqlite(dbPath);
+db.exec("
+CREATE TABLE IF NOT EXISTS kline_bars (
+code TEXT,
+market INTEGER,
+datetime TEXT,
+open REAL,
+close REAL,
+high REAL,
+low REAL,
+vol REAL,
+amount REAL,
+PRIMARY KEY (market, code, datetime)
+);
+");
+db.exec("
+CREATE TABLE IF NOT EXISTS big_orders (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+trade_date TEXT,
+trade_time TEXT,
+market INTEGER,
+code TEXT,
+price REAL,
+vol INTEGER,
+amount_wan REAL,
+side TEXT
+);
+");
+return db;
+};
+saveBarsToSqlite = function(dbPath, market, code, klines) {
+if(!klines || #klines == 0) return 0;
+var db = this.initDb(dbPath);
+db.beginTrans();
+var stmt = db.prepare("
+INSERT OR REPLACE INTO kline_bars
+(code, market, datetime, open, close, high, low, vol, amount)
+VALUES (@code, @market, @datetime, @open, @close, @high, @low, @vol, @amount);
+");
+for(i, k in klines) {
+stmt.step({
+code     = code;
+market   = market;
+datetime = k.datetime;
+open     = k.open;
+close    = k.close;
+high     = k.high;
+low      = k.low;
+vol      = k.vol;
+amount   = k.amount;
+});
+stmt.reset();
+}
+stmt.finalize();
+db.commitTrans();
+db.close();
+return #klines;
+};
+saveBigOrdersToSqlite = function(dbPath, market, code, orders) {
+if(!orders || #orders == 0) return 0;
+var db = this.initDb(dbPath);
+var today = tostring(..time(), "%Y-%m-%d");
+db.beginTrans();
+var stmt = db.prepare("
+INSERT INTO big_orders
+(trade_date, trade_time, market, code, price, vol, amount_wan, side)
+VALUES (@trade_date, @trade_time, @market, @code, @price, @vol, @amount_wan, @side);
+");
+for(i, o in orders) {
+stmt.step({
+trade_date = today;
+trade_time = o.time;
+market     = market;
+code       = code;
+price      = o.price;
+vol        = o.vol;
+amount_wan = o.amountWan;
+side       = o.side;
+});
+stmt.reset();
+}
+stmt.finalize();
+db.commitTrans();
+db.close();
+return #orders;
+};
+}

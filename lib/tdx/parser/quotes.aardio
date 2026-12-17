@@ -1,0 +1,96 @@
+namespace tdx.parser;
+import tdx.helper;
+class quotes {
+ctor(stocks) {
+this.stocks = stocks || {};
+};
+buildRequest = function() {
+var count = #this.stocks;
+var bodyLen = 10 + count * 7;
+var pkgLen  = bodyLen + 2;
+var buf = ..raw.buffer(12 + bodyLen);
+..raw.copy(buf, ..raw.buffer({
+BYTE magic[] = '\x0c\x01\x20\x63\x00\x02';
+WORD pkgLen1 = pkgLen;
+WORD pkgLen2 = pkgLen;
+WORD cmd     = 0x053E;
+}));
+..raw.copy(buf, ..raw.buffer({
+WORD unknown1 = 5;
+INT  unknown2 = 0;
+WORD unknown3 = 0;
+WORD count    = count;
+}), 13);
+var offset = 23;
+for(i, st in this.stocks) {
+..raw.copy(buf, ..raw.buffer({
+BYTE market = st.market;
+BYTE code[6] = st.code;
+}), offset);
+offset += 7;
+}
+return buf;
+};
+parseResponse = function(rawBody) {
+var count = ..raw.convert(rawBody, { WORD count }, 3).count;
+var pos = 5;
+var result = {};
+for(i = 1; count; 1) {
+var head = ..raw.convert(rawBody, {
+BYTE market;
+BYTE code[6];
+WORD active1;
+}, pos);
+pos += 9;
+var codeStr = ..string.str(..raw.tostring(head.code));
+var scale = 100.0;
+var price, preCloseDiff, openDiff, highDiff, lowDiff;
+var reversed1, reversed2, vol, curVol, amountInt;
+var sVol, bVol, reversed3, reversed4;
+price, pos        = ..tdx.helper.getPrice(rawBody, pos);
+preCloseDiff, pos = ..tdx.helper.getPrice(rawBody, pos);
+openDiff, pos     = ..tdx.helper.getPrice(rawBody, pos);
+highDiff, pos     = ..tdx.helper.getPrice(rawBody, pos);
+lowDiff, pos      = ..tdx.helper.getPrice(rawBody, pos);
+reversed1, pos    = ..tdx.helper.getPrice(rawBody, pos);
+reversed2, pos    = ..tdx.helper.getPrice(rawBody, pos);
+vol, pos          = ..tdx.helper.getPrice(rawBody, pos);
+curVol, pos       = ..tdx.helper.getPrice(rawBody, pos);
+amountInt = ..raw.convert(rawBody, { INT val }, pos).val;
+pos += 4;
+var amount = ..tdx.helper.getVolume(amountInt);
+sVol, pos      = ..tdx.helper.getPrice(rawBody, pos);
+bVol, pos      = ..tdx.helper.getPrice(rawBody, pos);
+reversed3, pos = ..tdx.helper.getPrice(rawBody, pos);
+reversed4, pos = ..tdx.helper.getPrice(rawBody, pos);
+var bids, asks = {}, {};
+for(level = 1; 5; 1) {
+var bidDiff, askDiff, bidVol, askVol;
+bidDiff, pos = ..tdx.helper.getPrice(rawBody, pos);
+askDiff, pos = ..tdx.helper.getPrice(rawBody, pos);
+bidVol, pos  = ..tdx.helper.getPrice(rawBody, pos);
+askVol, pos  = ..tdx.helper.getPrice(rawBody, pos);
+..table.push(bids, { price = (price + bidDiff) / scale; vol = bidVol });
+..table.push(asks, { price = (price + askDiff) / scale; vol = askVol });
+}
+pos += 10;
+..table.push(result, {
+market   = head.market;
+code     = codeStr;
+price    = price / scale;
+preClose = (price + preCloseDiff) / scale;
+open     = (price + openDiff) / scale;
+high     = (price + highDiff) / scale;
+low      = (price + lowDiff) / scale;
+vol      = vol;
+curVol   = curVol;
+amount   = amount;
+bVol     = bVol;
+sVol     = sVol;
+bids     = bids;
+asks     = asks;
+});
+}
+return result;
+};
+}

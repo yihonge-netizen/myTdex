@@ -1,0 +1,104 @@
+namespace tdx.parser;
+import tdx.helper;
+class transaction {
+ctor(market, code, start = 0, count = 100) {
+this.market = market;
+this.code   = code;
+this.start  = start;
+this.count  = count;
+};
+buildRequest = function() {
+return ..raw.buffer({
+BYTE magic[]  = '\x0c\x17\x08\x01\x01\x01\x0e\x00\x0e\x00';
+WORD cmd      = 0x0FC5;
+WORD market   = this.market;
+BYTE code[6]  = this.code;
+WORD start    = this.start;
+WORD count    = this.count;
+});
+};
+parseResponse = function(rawBody) {
+var retCount = ..raw.convert(rawBody, { WORD count }, 1).count;
+var pos = 3;
+var lastPrice = 0;
+var result = {};
+for(i = 1; retCount; 1) {
+var tminutes = ..raw.convert(rawBody, { WORD val }, pos).val;
+pos += 2;
+var timeStr = ..string.format("%02d:%02d", ..math.floor(tminutes / 60), tminutes % 60);
+var priceDiff, vol, num, buyOrSell, reserved;
+priceDiff, pos = ..tdx.helper.getPrice(rawBody, pos);
+vol, pos       = ..tdx.helper.getPrice(rawBody, pos);
+num, pos       = ..tdx.helper.getPrice(rawBody, pos);
+buyOrSell, pos = ..tdx.helper.getPrice(rawBody, pos);
+reserved, pos  = ..tdx.helper.getPrice(rawBody, pos);
+lastPrice += priceDiff;
+var sideStr = "中性";
+if(buyOrSell == 0) sideStr = "买盘(B)";
+elseif(buyOrSell == 1) sideStr = "卖盘(S)";
+..table.push(result, {
+time      = timeStr;
+price     = lastPrice / 100.0;
+vol       = vol;
+num       = num;
+buyOrSell = buyOrSell;
+side      = sideStr;
+});
+}
+return result;
+};
+}
+class historyTransaction {
+ctor(market, code, date, start = 0, count = 100) {
+this.market = market;
+this.code   = code;
+this.date   = date;
+this.start  = start;
+this.count  = count;
+};
+buildRequest = function() {
+return ..raw.buffer({
+BYTE magic[]  = '\x0c\x01\x30\x01\x00\x01\x12\x00\x12\x00';
+WORD cmd      = 0x0FB5;
+INT  date     = this.date;
+WORD market   = this.market;
+BYTE code[6]  = this.code;
+WORD start    = this.start;
+WORD count    = this.count;
+});
+};
+parseResponse = function(rawBody) {
+if(#rawBody < 6) return {};
+var head = ..raw.convert(rawBody, {
+WORD count;
+INT  preClose;
+}, 1);
+var pos = 7;
+var lastPrice = 0;
+var result = {};
+for(i = 1; head.count; 1) {
+var tminutes = ..raw.convert(rawBody, { WORD val }, pos).val;
+pos += 2;
+var timeStr = ..string.format("%02d:%02d", ..math.floor(tminutes / 60), tminutes % 60);
+var priceDiff, vol, num, buyOrSell, reserved;
+priceDiff, pos = ..tdx.helper.getPrice(rawBody, pos);
+vol, pos       = ..tdx.helper.getPrice(rawBody, pos);
+num, pos       = ..tdx.helper.getPrice(rawBody, pos);
+buyOrSell, pos = ..tdx.helper.getPrice(rawBody, pos);
+reserved, pos  = ..tdx.helper.getPrice(rawBody, pos);
+lastPrice += priceDiff;
+var sideStr = "中性";
+if(buyOrSell == 0) sideStr = "买盘(B)";
+elseif(buyOrSell == 1) sideStr = "卖盘(S)";
+..table.push(result, {
+time      = timeStr;
+price     = lastPrice / 100.0;
+vol       = vol;
+num       = num;
+buyOrSell = buyOrSell;
+side      = sideStr;
+});
+}
+return result;
+};
+}

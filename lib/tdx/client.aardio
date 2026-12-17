@@ -1,0 +1,146 @@
+namespace tdx;
+
+import wsock.tcp.client;
+import zlib;
+import raw;
+import thread.manage;
+
+class client {
+    ctor() {
+        this.tcp = null;
+        this.isConnected = false;
+        
+        this.serverList = {
+            { ip = "119.147.212.81"; port = 7709 };
+            { ip = "112.74.214.43";  port = 7709 };
+            { ip = "221.231.141.60"; port = 7709 };
+            { ip = "101.227.73.20";  port = 7709 };
+            { ip = "101.227.77.254"; port = 7709 };
+            { ip = "14.215.128.18";  port = 7709 };
+        };
+    };
+
+    findBestServer = function(timeout = 800) {
+        var fastIp, fastPort;
+        var mgr = ..thread.manage(#this.serverList);
+
+        for(i, srv in this.serverList) {
+            mgr.create(function(ip, port, to) {
+                import wsock.tcp.client;
+                var tcp = wsock.tcp.client();
+                tcp.setTimeouts(to, to);
+                if(tcp.connect(ip, port)) {
+                    tcp.close();
+                    return ip, port;
+                }
+                tcp.close();
+            }, srv.ip, srv.port, timeout).onEnd = function(ip, port) {
+                if(ip && !fastIp) {
+                    fastIp = ip;
+                    fastPort = port;
+                }
+            };
+        }
+
+        while(!fastIp && mgr.busy()) {
+            ..win.delay(10);
+        }
+        mgr.quit();
+        return fastIp, fastPort;
+    };
+
+    connect = function(ip, port) {
+        if(!ip) {
+            ip, port = this.findBestServer();
+            if(!ip) return false, "所有行情服务器均连接超时";
+        }
+
+        this.close();
+        this.tcp = ..wsock.tcp.client();
+        this.tcp.setTimeouts(5000, 5000);
+
+        if(!this.tcp.connect(ip, port)) {
+            return false, ..string.format("连接服务器失败: %s:%d", ip, port);
+        }
+
+        this.isConnected = true;
+        return true, ip, port;
+    };
+
+    readExact = function(len) {
+        if(!this.isConnected || !this.tcp) return null;
+        var chunks = {};
+        var totalRead = 0;
+
+        while(totalRead < len) {
+            var buf = this.tcp.read(len - totalRead);
+            if(!buf || #buf == 0) {
+                this.isConnected = false;
+                return null;
+            }
+            ..table.push(chunks, buf);
+            totalRead += #buf;
+        }
+        return ..string.join(chunks);
+    };
+
+    sendAndRecv = function(reqBuffer) {
+        if(!this.isConnected) return null, "未连接到行情服务器";
+
+        if(!this.tcp.write(reqBuffer)) {
+            this.isConnected = false;
+            return null, "发送请求数据包失败";
+        }
+
+        var headerBuf = this.readExact(16);
+        if(!headerBuf) return null, "读取16字节包头失败";
+
+        var header = ..raw.convert(headerBuf, {
+            INT magic;
+            BYTE zipFlag;
+            BYTE reserved[7];
+            WORD zipSize;
+            WORD unzipSize;
+        });
+
+        if(header.zipSize == 0) {
+            return "", null;
+        }
+
+        var bodyBuf = this.readExact(header.zipSize);
+        if(!bodyBuf) return null, "读取包体数据不完整";
+
+        var rawBody;
+        if((header.zipFlag & 0x10) || (header.zipSize != header.unzipSize)) {
+            rawBody = ..zlib.uncompress(bodyBuf, header.unzipSize);
+            if(!rawBody) return null, "zlib 解压包体失败";
+        } else {
+            rawBody = bodyBuf;
+        }
+
+        return rawBody;
+    };
+
+    call = function(cmdObj) {
+        var reqPkg = cmdObj.buildRequest();
+        var rawBody, err = this.sendAndRecv(reqPkg);
+        if(!rawBody) return null, err;
+
+        return cmdObj.parseResponse(rawBody);
+    };
+
+    login = function() {
+        var loginPkg = '\x0c\x02\x18\x93\x00\x01\x03\x00\x03\x00\x0d\x00\x01';
+        var rawBody, err = this.sendAndRecv(loginPkg);
+        if(!rawBody) return false, err;
+        return true, rawBody;
+    };
+
+    close = function() {
+        if(this.tcp) {
+            this.tcp.close();
+            this.tcp = null;
+        }
+        this.isConnected = false;
+    };
+}

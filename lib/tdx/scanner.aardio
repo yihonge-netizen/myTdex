@@ -1,0 +1,88 @@
+namespace tdx;
+import fsys;
+import ..fsys.ini;
+import ..win.reg;
+import process;
+
+class scanner {
+    findTdxDir = function() {
+        var candidates = {};
+
+        for processEntry in ..process.each("tdxw\.exe") {
+            var exePath = processEntry.getPath();
+            if(exePath) {
+                ..table.push(candidates, ..io.splitpath(exePath).dir);
+            }
+        }
+
+        var regPaths = {
+            "HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+            "HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
+            "HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+        };
+        for(_, rootPath in regPaths) {
+            var reg = ..win.reg(rootPath, true);
+            if(reg) {
+                for(subKey in reg.eachKey()) {
+                    var sub = reg.open(subKey, true);
+                    if(sub) {
+                        var dispName = sub.queryValue("DisplayName") : "";
+                        var instLoc = sub.queryValue("InstallLocation") : "";
+                        if(#instLoc && (..string.find(dispName, "通达信") || ..string.find(instLoc, "@tdx"))) {
+                            ..table.push(candidates, instLoc);
+                        }
+                        sub.close();
+                    }
+                }
+                reg.close();
+            }
+        }
+
+        var drives = { "C:"; "D:"; "E:"; "F:"; "G:" };
+        var commonNames = { "new_tdx"; "zd_zszq"; "zd_htzq"; "zd_gtja"; "zd_gfzq"; "tdx"; "通达信金融终端" };
+        for(_, drv in drives) {
+            for(_, name in commonNames) {
+                ..table.push(candidates, drv + "\" + name);
+                import fsys.ini;
+}
+}
+for(_, dir in candidates) {
+var cfgPath = ..io.joinpath(dir, "connect.cfg");
+if(..io.exist(cfgPath)) {
+return ..io.fullpath(dir);
+}
+}
+return null;
+};
+scanHosts = function(tdxDir) {
+tdxDir = tdxDir || this.findTdxDir();
+if(!tdxDir) return null, "未找到通达信安装目录";
+var cfgPath = ..io.joinpath(tdxDir, "connect.cfg");
+if(!..io.exist(cfgPath)) return null, "未找到配置文件: " + cfgPath;
+var ini = ..fsys.ini(cfgPath);
+var hostSec = ini.getSection("HQHOST");
+if(!hostSec) return null, "配置文件中未包含 [HQHOST] 节点";
+var hostNum = tonumber(hostSec.HostNum) || 0;
+var hosts = {};
+var uniqueMap = {};
+for(i = 1; hostNum; 1) {
+var idxStr = ..string.format("%02d", i);
+var name = hostSec["HostName" + idxStr];
+var ip   = hostSec["IPAddress" + idxStr];
+var port = tonumber(hostSec["Port" + idxStr]);
+if(ip && port && #ip > 0) {
+name = name ? ..string.fromto(name, 936, 65001) : "未知主站";
+var key = ip + ":" + port;
+if(!uniqueMap[key]) {
+uniqueMap[key] = true;
+..table.push(hosts, {
+name = ..string.trim(name);
+ip   = ..string.trim(ip);
+port = port;
+});
+}
+}
+}
+return hosts, tdxDir;
+};
+}

@@ -1,0 +1,62 @@
+namespace tdx.parser;
+import tdx.helper;
+class bars {
+ctor(category, market, code, start = 0, count = 100) {
+this.category = category;
+this.market   = market;
+this.code     = code;
+this.start    = start;
+this.count    = count;
+};
+buildRequest = function() {
+return ..raw.buffer({
+BYTE magic[]    = '\x0c\x01\x08\x64\x01\x01\x12\x00\x12\x00';
+WORD cmd        = 0x052D;
+WORD market     = this.market;
+BYTE code[6]    = this.code;
+WORD category   = this.category;
+WORD unknown1   = 1;
+WORD start      = this.start;
+WORD count      = this.count;
+BYTE reserved[] = '\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00';
+});
+};
+parseResponse = function(rawBody) {
+var retCount = ..raw.convert(rawBody, { WORD count }, 1).count;
+var pos = 3;
+var preDiffBase = 0;
+var result = {};
+for(i = 1; retCount; 1) {
+var dtHead = ..raw.convert(rawBody, {
+WORD zipday;
+WORD tminutes;
+}, pos);
+pos += 4;
+var openDiff, closeDiff, highDiff, lowDiff;
+openDiff, pos  = ..tdx.helper.getPrice(rawBody, pos);
+closeDiff, pos = ..tdx.helper.getPrice(rawBody, pos);
+highDiff, pos  = ..tdx.helper.getPrice(rawBody, pos);
+lowDiff, pos   = ..tdx.helper.getPrice(rawBody, pos);
+var volAmt = ..raw.convert(rawBody, {
+INT ivol;
+INT iamount;
+}, pos);
+pos += 8;
+var open  = openDiff + preDiffBase;
+var close = open + closeDiff;
+var high  = open + highDiff;
+var low   = open + lowDiff;
+preDiffBase = close;
+..table.push(result, {
+datetime = ..tdx.helper.getDatetime(this.category, dtHead.zipday, dtHead.tminutes);
+open     = open / 1000.0;
+close    = close / 1000.0;
+high     = high / 1000.0;
+low      = low / 1000.0;
+vol      = ..tdx.helper.getVolume(volAmt.ivol);
+amount   = ..tdx.helper.getVolume(volAmt.iamount);
+});
+}
+return result;
+};
+}
