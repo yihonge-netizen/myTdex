@@ -1,0 +1,5 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<project ver="10" name="pytdx2_aardio" lib="std" ui="win" output="pytdx2_quant.exe" CompanyName="" FileDescription="TDX异步量化行情与数据落盘终端" LegalCopyright="" ProductName="pytdx2_aardio" InternalName="pytdx2_quant" FileVersion="1.0.0.0" ProductVersion="1.0.0.0" publishDir="/Publish/" dstrip="false" local="false" ignored="false">
+	<file name="main.aardio" path="main.aardio" comment="WinForm异步量化看板（主入口）"/>
+	<file name="console_demo.aardio" path="console_demo.aardio" comment="控制台接口联调演示"/>
+</project>

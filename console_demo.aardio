@@ -1,0 +1,16 @@
+import tdx.scanner;
+import tdx.client;
+import tdx.parser.securityList;
+import tdx.parser.bars;
+var hosts = tdx.scanner().scanHosts();
+var client = tdx.client();
+if(hosts) client.serverList = hosts;
+if(client.connect() && client.login()) {
+console.log("正在拉取深市前 10 只证券列表及所属板块...");
+var secList = client.call(tdx.parser.securityList(0, 0));
+for(i = 1; math.min(10, #secList); 1) {
+var s = secList[i];
+console.printf("%s | %-10s | 板块: %-8s | 昨收: %.2f\n", s.code, s.name, s.board, s.preClose);
+}
+client.close();
+}
